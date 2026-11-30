@@ -4,6 +4,9 @@ For a complete reproducible installation, configuration and acceptance checklist
 see [中文部署与验收指南](README.zh-CN.md). The dedicated
 [environment template](.env.example) and [Relay limits reference](relay-limits.example.json)
 contain no live account credentials.
+The guide also covers adding another catalog worker using the optional
+[extra-space Compose file](compose.extra-space.example.yaml), including package
+mounts, private runtime directories, network wiring and authenticated Hub routing.
 
 Run all commands from the repository root. The only active dotenv configuration
 is `.env` in that root. It contains Hub, database, execution-worker and Relay

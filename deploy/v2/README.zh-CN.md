@@ -109,6 +109,64 @@ MCP 端点需要标准 MCP 初始化和工具调用协议，不能当作 Brave �
 
 Toolathlon 接入还有一个独立前提：配套运行器、平台调度器领取账号时必须发送 `githubTaskLeases: true`，并实际支持 GitHub 任务租约。启用 GitHub 共享账号池时，旧调度器会收到 HTTP 422；这不是“账号忙”。我们在平台 `app/services/toolathlon_accounts.py` 中补了该参数，相关平台代码不属于这个 Hub 仓库，需要部署方同步更新。不要通过取消 Hub 检查来兼容旧运行器。
 
+### 为新的空间部署执行容器
+
+导入时填写新的空间名，只是在该命名空间保存包与服务器配置，不会创建 Docker 容器。Atlas 和 Toolathlon 的执行容器已在根 Compose 文件中预先定义，`prepare-workers.mjs` 也只生成这两个空间的路由。下面用 `benchmark-c` 演示添加第三个空间；它增加一个应用容器，不增加数据库。
+
+**包先由 Hub 接收，再由工作容器执行：**
+
+```text
+宿主机：data/v2-container/runtime/uploads/mcpb/catalogs/benchmark-c/
+  ↔ Hub：/app/data/uploads/mcpb/catalogs/benchmark-c/
+  ↔ 新工作容器：/app/packages/（只读挂载）
+
+新工作容器：/app/data/releases/（复制后的独立运行包）
+  ↔ 宿主机：data/v2-container/workers/benchmark-c/releases/
+```
+
+服务器配置存储在 PostgreSQL。即使没有工作容器，已上传的包仍会保存在 Hub 挂载的宿主机目录，配置也可能已保存；但在当前 `MCPHUB_REQUIRE_WORKERS=true` 的部署中，启动该空间的常驻 STDIO MCP 时会因为未配置路由或容器不可达而失败。补齐执行配置后，在网页重载该 MCP，不必因为缺少容器就重新上传包。
+
+1. 准备目录和额外 Compose 文件：
+
+   ```bash
+   mkdir -p data/v2-container/workers/benchmark-c \
+     data/v2-container/runtime/uploads/mcpb/catalogs/benchmark-c \
+     data/v2-container/runtime/usage/catalogs/benchmark-c
+   cp deploy/v2/compose.extra-space.example.yaml compose.extra.yaml
+   ```
+
+   [额外 Compose 示例](compose.extra-space.example.yaml)定义工作进程、三个挂载和独立网络，并让 Hub 加入该网络。它不发布工作容器端口、不挂载 Docker socket、不向工作容器传入整个 `.env`。采用其他空间名时，统一替换示例中的 `benchmark-c` 和 Token 变量名；空间名使用小写字母开头的字母、数字、下划线或连字符，最多 48 字符。
+
+2. 用 `openssl rand -hex 32` 生成新的控制 Token，在根 `.env` 增加：
+
+   ```dotenv
+   MCPHUB_BENCHMARK_C_WORKER_TOKEN=替换为生成的随机值
+   ```
+
+   同时编辑现有的 **同一条** `MCPHUB_WORKERS` JSON，在保留 Atlas、Toolathlon 和其他现有条目的前提下，添加以下成员：
+
+   ```json
+   "benchmark-c": {
+     "catalog": "benchmark-c",
+     "url": "ws://benchmark-c-worker:3100/stdio",
+     "token": "替换为上述完全相同的随机值"
+   }
+   ```
+
+   这是 JSON 对象中的一个成员，不是整份 `.env`，不要直接覆盖原来的对象，也不要在 `.env` 写第二个同名 `MCPHUB_WORKERS`。Token 在工作进程与 Hub 路由中必须一致；它不是模型调用组 Key。该路由将这个空间的 STDIO MCP 交给新容器，公共空间仍在 Hub 执行。
+
+3. 在空闲维护窗口校验并启动，始终同时指定这两份 Compose 文件：
+
+   ```bash
+   docker compose -p mcphub-v2 -f compose.yaml -f compose.extra.yaml config --quiet
+   docker compose -p mcphub-v2 -f compose.yaml -f compose.extra.yaml up -d --no-build
+   docker compose -p mcphub-v2 -f compose.yaml -f compose.extra.yaml ps
+   ```
+
+   Hub 的 `.env` 路由需要重新创建容器才能加载。随后回网页启动 Relay，在 `benchmark-c` 空间导入或重载 MCP，核对执行位置和工具列表，并做一次只读调用。以后更新、停止和启动这套部署也保留两个 `-f` 参数；只用根文件会遗漏额外工作容器的部署配置。
+
+同一空间确有系统依赖冲突时，可以按同样方式增加另一个执行容器，使用独立运行目录和 Token，再在 `MCPHUB_WORKERS` 中通过 `servers` 或 `targets` 精确分配服务器或账号。每个工作进程的 `catalog` 仍是该空间名。精确分配优先于空间默认路由，同一优先级不能同时匹配多个工作进程；这属于显式部署配置，Hub 不会自动探测冲突或创建容器。
+
 ## 6. 数据存在哪
 
 | 宿主机目录 | 内容 |
