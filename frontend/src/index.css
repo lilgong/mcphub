@@ -2181,6 +2181,19 @@ button.text-white.is-loading::after {
   flex: 1 1 180px;
   min-width: 0;
 }
+.hub-account-toolbar-compact {
+  gap: 12px;
+}
+.hub-account-toolbar-compact > label {
+  flex: 0 1 200px;
+  max-width: 100%;
+}
+.hub-account-pool-action {
+  display: flex;
+  flex: 1 0 auto;
+  justify-content: flex-end;
+  margin-left: auto;
+}
 .hub-account-overview {
   display: flex;
   flex-wrap: wrap;

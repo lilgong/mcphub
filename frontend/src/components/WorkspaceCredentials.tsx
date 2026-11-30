@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import WorkspaceRunStatus from './WorkspaceRunStatus';
 import WorkspaceEnabledSwitch from './WorkspaceEnabledSwitch';
+import { useGithubPool } from '../hooks/useGithubPool';
+import { Link } from 'react-router-dom';
 import type { WorkspaceSummary } from '../../../src/types/workspace';
 import { apiDelete, apiGet, apiPut, type ApiResponse } from '../utils/fetchInterceptor';
 
@@ -13,6 +15,7 @@ export default function WorkspaceCredentials() {
   const [groups, setGroups] = useState<{ id: string; name: string }[]>([]);
   const [selected, setSelected] = useState<Workspace | null>(null);
   const [catalog, setCatalog] = useState('');
+  const { pool: githubPool } = useGithubPool(catalog);
   const [name, setName] = useState('');
   const [grants, setGrants] = useState<string[]>([]);
   const [fields, setFields] = useState<{ name: string; value: string; visible: boolean }[]>([]);
@@ -85,7 +88,12 @@ export default function WorkspaceCredentials() {
             connections,
             values: Object.fromEntries(
               fields
-                .filter((field) => field.name && field.value)
+                .filter(
+                  (field) =>
+                    field.name &&
+                    field.value &&
+                    !(githubPool?.enabled && field.name === 'github_token'),
+                )
                 .map((field) => [field.name, field.value]),
             ),
           });
@@ -191,53 +199,69 @@ export default function WorkspaceCredentials() {
           </button>
         </div>
         <p className="text-xs text-[var(--hub-ink-3)]">{t('workspaceCredentials.writeOnly')}</p>
+        {githubPool?.enabled && (
+          <p className="hub-config-note">
+            {t('githubPool.accountManaged')}{' '}
+            <Link
+              className="underline underline-offset-4"
+              to={`/credentials?${new URLSearchParams({ catalog, pool: 'github' })}`}
+            >
+              {t('githubPool.manage')}
+            </Link>
+          </p>
+        )}
         <div className="space-y-3">
-          {fields.map((field, index) => (
-            <div key={index} className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-              <input
-                className="hub-input"
-                aria-label={t('workspaceCredentials.field')}
-                value={field.name}
-                onChange={(event) =>
-                  setFields(
-                    fields.map((item, i) =>
-                      i === index ? { ...item, name: event.target.value } : item,
-                    ),
-                  )
-                }
-              />
-              <input
-                className="hub-input"
-                aria-label={field.name || t('workspaceCredentials.value')}
-                autoComplete="new-password"
-                type={field.visible ? 'text' : 'password'}
-                value={field.value}
-                placeholder={
-                  selected?.fields.includes(field.name) ? t('workspaceCredentials.keep') : ''
-                }
-                onChange={(event) =>
-                  setFields(
-                    fields.map((item, i) =>
-                      i === index ? { ...item, value: event.target.value } : item,
-                    ),
-                  )
-                }
-              />
-              <button
-                type="button"
-                className="hub-btn"
-                onClick={() =>
-                  setFields(
-                    fields.map((item, i) =>
-                      i === index ? { ...item, visible: !item.visible } : item,
-                    ),
-                  )
-                }
+          {fields.map((field, index) =>
+            githubPool?.enabled && field.name === 'github_token' ? null : (
+              <div
+                key={index}
+                className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
               >
-                {t(field.visible ? 'workspaceCredentials.hide' : 'workspaceCredentials.show')}
-              </button>
-            </div>
-          ))}
+                <input
+                  className="hub-input"
+                  aria-label={t('workspaceCredentials.field')}
+                  value={field.name}
+                  onChange={(event) =>
+                    setFields(
+                      fields.map((item, i) =>
+                        i === index ? { ...item, name: event.target.value } : item,
+                      ),
+                    )
+                  }
+                />
+                <input
+                  className="hub-input"
+                  aria-label={field.name || t('workspaceCredentials.value')}
+                  autoComplete="new-password"
+                  type={field.visible ? 'text' : 'password'}
+                  value={field.value}
+                  placeholder={
+                    selected?.fields.includes(field.name) ? t('workspaceCredentials.keep') : ''
+                  }
+                  onChange={(event) =>
+                    setFields(
+                      fields.map((item, i) =>
+                        i === index ? { ...item, value: event.target.value } : item,
+                      ),
+                    )
+                  }
+                />
+                <button
+                  type="button"
+                  className="hub-btn"
+                  onClick={() =>
+                    setFields(
+                      fields.map((item, i) =>
+                        i === index ? { ...item, visible: !item.visible } : item,
+                      ),
+                    )
+                  }
+                >
+                  {t(field.visible ? 'workspaceCredentials.hide' : 'workspaceCredentials.show')}
+                </button>
+              </div>
+            ),
+          )}
         </div>
         <div className="space-y-3">
           <p className="text-sm font-medium">{t('workspaceCredentials.files')}</p>
