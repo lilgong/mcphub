@@ -339,6 +339,7 @@ export const initRoutes = async (app: express.Application): Promise<void> => {
     workspaceHttp,
   );
   authenticatedRouter.get('/github-pools/:catalog', githubPoolManagement);
+  authenticatedRouter.get('/github-pools/:catalog/tokens', githubPoolManagement);
   authenticatedRouter.put('/github-pools/:catalog', githubPoolManagement);
   authenticatedRouter.post('/workspace-runs/:id/github-lease', githubTaskLease);
   authenticatedRouter.delete('/workspace-runs/:id/github-lease', githubTaskLease);

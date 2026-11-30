@@ -452,12 +452,43 @@ required. Existing runs keep their leases; this check applies to new claims only
 
 ### Optional GitHub task account pool
 
-Administrators may `PUT /api/github-pools/:catalog` with
+Dashboard administrators manage the pool in **Credentials → By account → select
+the space → GitHub pool**. The compact action beside the space selector opens a dialog;
+it is not part of the selected account's form. Show it only for a task-adapted GitHub
+registration declaring the HTTP credential gateway, not a resident MCP with the same
+name (such as Atlas). The GitHub account editor links to this single entry point.
+Saved rows show GitHub login, token suffix, occupancy and cooldown;
+raw tokens are omitted from summaries. The dialog's token fields are masked by default,
+editable directly and have a visibility toggle; a pencil beside each GitHub username
+opens its note editor. `GET /api/github-pools/:catalog/tokens` supplies saved values
+only to dashboard administrators with `Cache-Control: no-store`. Group calling keys
+cannot read tokens. Enable the pool to hide individual account GitHub token
+inputs; those tokens remain saved and become usable again for new legacy runs after
+disabling the pool. No fallback uses an individual token while pool mode is enabled.
+
+Administrators may also `PUT /api/github-pools/:catalog` with
 `{"tokens":["<PAT for dedicated GitHub user one>","<PAT for dedicated GitHub user two>"]}`.
 Use dashboard administrator authentication, never a calling-group key. `GET` returns
-only the verified GitHub user IDs, login names and configuration revision. Supplying
-an empty token list disables pool mode for subsequent runs. Multiple PATs belonging
+verified GitHub user IDs, login names, token suffixes, occupancy/cooldown metadata,
+configuration revision, and identities still pinned by running tasks. Supplying
+an empty token list with no retained users disables and empties the pool for subsequent runs. Multiple PATs belonging
 to one GitHub user are rejected. Secrets and run snapshots use the encrypted credential DAO.
+
+For incremental editing, submit `retainIds` containing saved GitHub user IDs plus
+`tokens` containing only newly added PATs. Include the displayed `revision` (`null`
+for a new pool) to reject stale edits. Set `enabled: false` while retaining IDs to
+disable allocation without deleting tokens; re-enable with those same IDs later.
+An enabled pool requires at least one account. Changes never replace a running task's
+snapshot, and removed accounts that remain in use are shown separately until cleanup.
+
+Each saved account has an editable note (up to 500 characters) for provenance or ownership.
+New-token rows accept a note before the first save; `tokenNotes` is an optional array
+aligned with `tokens`, so each verified GitHub identity receives the matching note.
+Update notes with `notes: {"<retained-user-id>": "text"}`; an empty string clears a note.
+Notes do not require an upstream identity check. Replace a saved token with
+`replacements: [{"id":"<retained-user-id>","token":"<new-PAT>"}]`; the Hub verifies
+that the new token belongs to the same GitHub user before saving. Existing run snapshots
+retain their original tokens, so do not revoke an old token until those runs finish.
 
 The pool is shared across catalog workspaces. Runs advertise `githubTaskLeases: true`
 when creating their workspace lease. Older runners are rejected explicitly when the

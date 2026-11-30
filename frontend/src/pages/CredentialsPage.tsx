@@ -107,6 +107,9 @@ export default function CredentialsPage() {
   const [error, setError] = useState('');
   const [accountView, setAccountView] = useState(true);
   const [accountDirty, setAccountDirty] = useState(false);
+  useEffect(() => {
+    if (search.get('pool') === 'github') setAccountView(true);
+  }, [search]);
   const reload = useCallback(async () => {
     try {
       const result = await apiGet<ApiResponse<MyCredentialBinding[]>>('/credentials');

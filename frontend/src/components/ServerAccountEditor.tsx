@@ -11,6 +11,8 @@ import AccountDocumentEditor from './AccountDocumentEditor';
 import AccountConnectionEditor from './AccountConnectionEditor';
 import type { TargetConnectionConfig } from '../../../src/types/targetConnection';
 import { initialDocument, validateDocument } from '../../../src/utils/workspaceDocuments';
+import { useGithubPool } from '../hooks/useGithubPool';
+import { supportsGithubPool } from '../../../src/utils/githubPoolCapability';
 
 export interface ServerAccountEditorHandle {
   hasPendingChanges: boolean;
@@ -33,6 +35,17 @@ export default function ServerAccountEditor({
   saveRef?: Ref<ServerAccountEditorHandle>;
 }) {
   const { t } = useTranslation();
+  const identity = splitServerKey(server);
+  const poolSupported = supportsGithubPool(server, schema);
+  const { pool: githubPool, error: poolError } = useGithubPool(
+    poolSupported ? identity.catalog : '',
+  );
+  const poolManaged = githubPool?.enabled === true;
+  const poolOnly =
+    poolManaged &&
+    !schema.connection &&
+    !schema.files?.length &&
+    !schema.values?.some((field) => field.name !== 'github_token');
   const [accounts, setAccounts] = useState<WorkspaceSummary[]>([]);
   const [groups, setGroups] = useState<{ id: string; name: string }[]>([]);
   const [selected, setSelected] = useState('');
@@ -182,7 +195,11 @@ export default function ServerAccountEditor({
     setEdited(false);
     setMessage('');
   };
-  const disabled = busy || reading || (!creating && (!revision || !!selectedAccount?.busy));
+  const disabled =
+    busy ||
+    reading ||
+    (poolSupported && !githubPool) ||
+    (!creating && (!revision || !!selectedAccount?.busy));
   const save = async () => {
     setBusy(true);
     setMessage('');
@@ -202,7 +219,9 @@ export default function ServerAccountEditor({
       const result = await apiPut<ApiResponse>(accountUrl(account), {
         revision: creating ? undefined : revision,
         allowedGroupIds: grants,
-        values,
+        values: Object.fromEntries(
+          Object.entries(values).filter(([key]) => !poolManaged || key !== 'github_token'),
+        ),
         ...(schema.connection && (connectionEdited || creating) ? { connection } : {}),
         files: Object.fromEntries(
           Object.entries(files).filter(([path, content]) => {
@@ -275,6 +294,29 @@ export default function ServerAccountEditor({
   };
   return (
     <div className="space-y-5">
+      {poolSupported && (
+        <div className="space-y-2 text-sm">
+          <p className="hub-config-note">
+            {poolError ||
+              t(
+                !githubPool
+                  ? 'credentials.loading'
+                  : poolManaged
+                    ? 'githubPool.accountManaged'
+                    : 'githubPool.accountLegacy',
+              )}
+          </p>
+          <Link
+            className="underline underline-offset-4 text-[var(--hub-ink-2)]"
+            to={`/credentials?${new URLSearchParams({ catalog: identity.catalog, pool: 'github' })}`}
+            onClick={(event) => {
+              if (dirty && !window.confirm(t('startupAccounts.discard'))) event.preventDefault();
+            }}
+          >
+            {t('githubPool.manage')}
+          </Link>
+        </div>
+      )}
       {!fixedAccount && (
         <>
           <div>
@@ -342,7 +384,7 @@ export default function ServerAccountEditor({
           )}
         </>
       )}
-      {(creating || selected) && (
+      {(creating || selected) && !(fixedAccount && poolOnly) && (
         <div className="hub-account-profile space-y-5" hidden={!expanded}>
           {!fixedAccount && (
             <p className="hub-account-profile-title">
@@ -366,38 +408,42 @@ export default function ServerAccountEditor({
             <WorkspaceRunStatus workspace={selectedAccount} onRecovered={reload} />
           )}
           <div className="space-y-4">
-            {schema.values?.map((field) => (
-              <label className="hub-field" key={field.name}>
-                <span className="hub-label">
-                  {field.label || field.name}
-                  {field.label && field.label !== field.name && (
-                    <span className="font-normal text-[var(--hub-ink-3)] break-all">
-                      {' '}
-                      ({field.name})
+            {schema.values
+              ?.filter((field) => !poolManaged || field.name !== 'github_token')
+              .map((field) => (
+                <label className="hub-field" key={field.name}>
+                  <span className="hub-label">
+                    {field.label || field.name}
+                    {field.label && field.label !== field.name && (
+                      <span className="font-normal text-[var(--hub-ink-3)] break-all">
+                        {' '}
+                        ({field.name})
+                      </span>
+                    )}
+                  </span>
+                  <SecretInput
+                    aria-label={field.label || field.name}
+                    sensitive={field.secret !== false}
+                    value={values[field.name] || ''}
+                    className="hub-input"
+                    secretLabel={field.label || field.name}
+                    disabled={disabled}
+                    autoComplete="off"
+                    onChange={(event) => {
+                      setEdited(true);
+                      setValues({ ...values, [field.name]: event.target.value });
+                    }}
+                  />
+                  {field.default !== undefined && (
+                    <span className="hub-config-note break-all">
+                      {t('startupAccounts.defaultValue', { value: field.default })}
                     </span>
                   )}
-                </span>
-                <SecretInput
-                  aria-label={field.label || field.name}
-                  sensitive={field.secret !== false}
-                  value={values[field.name] || ''}
-                  className="hub-input"
-                  secretLabel={field.label || field.name}
-                  disabled={disabled}
-                  autoComplete="off"
-                  onChange={(event) => {
-                    setEdited(true);
-                    setValues({ ...values, [field.name]: event.target.value });
-                  }}
-                />
-                {field.default !== undefined && (
-                  <span className="hub-config-note break-all">
-                    {t('startupAccounts.defaultValue', { value: field.default })}
-                  </span>
-                )}
-                {field.description && <span className="hub-config-note">{field.description}</span>}
-              </label>
-            ))}
+                  {field.description && (
+                    <span className="hub-config-note">{field.description}</span>
+                  )}
+                </label>
+              ))}
           </div>
           {schema.connection && (
             <AccountConnectionEditor

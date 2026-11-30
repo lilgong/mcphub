@@ -14,6 +14,8 @@ import { splitServerKey } from '../../../src/utils/catalog';
 import ServerAccountEditor from './ServerAccountEditor';
 import WorkspaceRunStatus from './WorkspaceRunStatus';
 import WorkspaceEnabledSwitch from './WorkspaceEnabledSwitch';
+import GithubPoolManager from './GithubPoolManager';
+import { supportsGithubPool } from '../../../src/utils/githubPoolCapability';
 
 export default function WorkspaceAccountManager({
   onDirtyChange,
@@ -29,6 +31,9 @@ export default function WorkspaceAccountManager({
   const [name, setName] = useState(search.get('account') || '');
   const [expanded, setExpanded] = useState('');
   const [dirty, setDirty] = useState(false);
+  const [poolDirty, setPoolDirty] = useState(false);
+  const [poolVersion, setPoolVersion] = useState(0);
+  const [poolActive, setPoolActive] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -43,8 +48,8 @@ export default function WorkspaceAccountManager({
     failed: string[];
   }>({ key: '', servers: [], failed: [] });
   useEffect(() => {
-    onDirtyChange?.(dirty);
-  }, [dirty, onDirtyChange]);
+    onDirtyChange?.(dirty || poolDirty);
+  }, [dirty, poolDirty, onDirtyChange]);
   const reload = useCallback(async () => {
     const [profiles, permissions] = await Promise.all([
       apiGet<ApiResponse<WorkspaceSummary[]>>('/workspace-credentials'),
@@ -91,12 +96,19 @@ export default function WorkspaceAccountManager({
     };
   }, [definitionKey, definitionRefresh]);
   const definitionsLoading = isLoading || definitions.key !== definitionKey;
+  const poolSupported =
+    !definitionsLoading &&
+    definitions.servers.some(
+      (server) =>
+        server.name === `${currentCatalog}::github` &&
+        supportsGithubPool(server.name, server.config.workspaceSchema),
+    );
   const choices = accounts
     .filter((account) => account.catalog === currentCatalog)
     .sort((a, b) => a.name.localeCompare(b.name));
   const selected = choices.find((account) => account.name === name) || choices[0];
   const sections = workspaceAccountSections(definitions.servers, currentCatalog, selected);
-  const canLeave = () => !dirty || window.confirm(t('startupAccounts.discard'));
+  const canLeave = () => !(dirty || poolDirty) || window.confirm(t('startupAccounts.discard'));
   const reset = () => {
     setExpanded('');
     setDirty(false);
@@ -105,13 +117,13 @@ export default function WorkspaceAccountManager({
     setEditingPermissions(false);
   };
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty && !poolDirty) return;
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault();
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  }, [dirty, poolDirty]);
   const saveAccount = async () => {
     const accountName = creating ? newName.trim() : selected?.name;
     if (!accountName || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(accountName)) {
@@ -178,7 +190,7 @@ export default function WorkspaceAccountManager({
   return (
     <section className="space-y-5">
       <p className="hub-sub">{t('accountManager.description')}</p>
-      <div className="hub-account-toolbar">
+      <div className="hub-account-toolbar hub-account-toolbar-compact">
         <label className="hub-field">
           <span className="hub-label">{t('workspaceCredentials.catalog')}</span>
           <select
@@ -200,6 +212,7 @@ export default function WorkspaceAccountManager({
             ))}
           </select>
         </label>
+
         <label className="hub-field">
           <span className="hub-label">{t('accountManager.account')}</span>
           <select
@@ -251,6 +264,21 @@ export default function WorkspaceAccountManager({
         >
           <RefreshCw size={15} />
         </button>
+        {poolSupported && (
+          <div className="hub-account-pool-action">
+            <GithubPoolManager
+              key={currentCatalog}
+              catalog={currentCatalog}
+              disabled={dirty}
+              onStatusChange={setPoolActive}
+              onSaved={async () => {
+                await reload();
+                setPoolVersion((version) => version + 1);
+              }}
+              onDirtyChange={setPoolDirty}
+            />
+          </div>
+        )}
       </div>
       {(creating || editingPermissions) && (
         <form
@@ -408,9 +436,13 @@ export default function WorkspaceAccountManager({
                       </div>
                       <span className="hub-account-section-status">
                         {t(
-                          section.configured
-                            ? 'accountManager.configured'
-                            : 'accountManager.missing',
+                          poolSupported &&
+                            poolActive &&
+                            section.servers.includes(`${currentCatalog}::github`)
+                            ? 'githubPool.sharedLabel'
+                            : section.configured
+                              ? 'accountManager.configured'
+                              : 'accountManager.missing',
                         )}
                         <ChevronRight size={16} aria-hidden className={active ? 'rotate-90' : ''} />
                       </span>
@@ -421,7 +453,7 @@ export default function WorkspaceAccountManager({
                         id={`account-section-${encodeURIComponent(section.server)}`}
                       >
                         <ServerAccountEditor
-                          key={`${currentCatalog}/${selected.name}/${section.server}`}
+                          key={`${currentCatalog}/${selected.name}/${section.server}/${poolVersion}`}
                           server={section.server}
                           schema={section.schema}
                           fixedAccount={selected.name}

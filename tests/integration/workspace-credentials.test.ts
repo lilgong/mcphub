@@ -4,6 +4,8 @@ import {
 } from '../../src/controllers/githubPoolController.js';
 import {
   githubTaskAccount,
+  githubPoolConfig,
+  githubPoolSnapshot,
   releaseGithubTask,
   saveGithubPool,
 } from '../../src/services/githubPoolService.js';
@@ -167,6 +169,7 @@ app.get('/api/workspace-runs', workspaceAvailability);
 app.post('/api/workspace-runs', createWorkspaceRun);
 app.all(/^\/api\/workspace-runs\/([^/]+)\/http\/([^/]+)\/([^/]+)(\/.*)?$/, workspaceHttp);
 app.get('/api/github-pools/:catalog', githubPoolManagement);
+app.get('/api/github-pools/:catalog/tokens', githubPoolManagement);
 app.put('/api/github-pools/:catalog', githubPoolManagement);
 app.post('/api/workspace-runs/:id/github-lease', githubTaskLease);
 app.delete('/api/workspace-runs/:id/github-lease', githubTaskLease);
@@ -1155,13 +1158,216 @@ test('pool administration hides credentials, rejects calling keys and duplicate 
       .get('/api/github-pools/toolathlon')
       .set('x-admin', 'yes')
       .expect(200);
-    expect(metadata.body.data.accounts).toEqual([{ id: '711', login: 'pool-one' }]);
+    expect(metadata.body.data.accounts).toEqual([
+      expect.objectContaining({ id: '711', login: 'pool-one', suffix: 'cret', occupied: false }),
+    ]);
     expect(JSON.stringify(metadata.body)).not.toContain('test-secret');
   } finally {
     upstream.mockRestore();
     if (oldAudit === undefined) delete process.env.MCPHUB_AUDIT_LOG_DIR;
     else process.env.MCPHUB_AUDIT_LOG_DIR = oldAudit;
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('dashboard can disable and re-enable the pool without deleting pool or workspace tokens', async () => {
+  await create();
+  await saveGithubPool('toolathlon', poolAccounts);
+  const config = (await githubPoolConfig('toolathlon'))!;
+  const update = (body: unknown) =>
+    request(app).put('/api/github-pools/toolathlon').set('x-admin', 'yes').send(body);
+  const disabled = await update({
+    tokens: [],
+    retainIds: ['711', '722'],
+    enabled: false,
+    revision: config.revision,
+  }).expect(200);
+  expect(disabled.body.data.enabled).toBe(false);
+  expect(disabled.body.data.accounts).toHaveLength(2);
+  expect(JSON.stringify(disabled.body)).not.toContain('pool-one-secret');
+  expect(await githubPoolSnapshot('toolathlon')).toBeUndefined();
+  expect((await githubPoolConfig('toolathlon'))?.accounts[0].token).toBe('pool-one-secret');
+  const legacy = (await start().expect(200)).body.data;
+  expect((await access('get', legacy).expect(200)).body.data.values.github_token).toBe(
+    'secret-upstream',
+  );
+  await access('delete', legacy).expect(200);
+  const enabled = await update({
+    tokens: [],
+    retainIds: ['711', '722'],
+    enabled: true,
+    revision: disabled.body.data.revision,
+  }).expect(200);
+  expect(enabled.body.data.enabled).toBe(true);
+  const pooled = (await start().send({ githubTaskLeases: true }).expect(200)).body.data;
+  expect((await access('get', pooled).expect(200)).body.data.githubPool).toBe(true);
+  await access('delete', pooled).expect(200);
+});
+
+test('pool dashboard reports occupied, cooling and removed-but-pinned accounts without exposing tokens', async () => {
+  await create();
+  await saveGithubPool('toolathlon', poolAccounts);
+  const run = (await start().send({ githubTaskLeases: true }).expect(200)).body.data;
+  await poolClaim(run, 'finalpool/task', 'a'.repeat(32)).expect(200);
+  await githubThrottleStore.save('722', {
+    cooldownUntil: Date.now() + 60000,
+    nextWriteAt: 0,
+    failures: 1,
+  });
+  const summary = await request(app)
+    .get('/api/github-pools/toolathlon')
+    .set('x-admin', 'yes')
+    .expect(200);
+  expect(summary.body.data.accounts[0].occupied).toBe(true);
+  expect(summary.body.data.accounts[1].cooldownUntil).toBeGreaterThan(Date.now());
+  const updated = await request(app)
+    .put('/api/github-pools/toolathlon')
+    .set('x-admin', 'yes')
+    .send({ revision: summary.body.data.revision, enabled: true, retainIds: ['722'], tokens: [] })
+    .expect(200);
+  expect(updated.body.data.accounts.map((a: { id: string }) => a.id)).toEqual(['722']);
+  expect(updated.body.data.activeAccounts).toEqual([{ id: '711', login: 'pool-one', tasks: 1 }]);
+  expect((await githubTaskAccount(run.id, 'finalpool/task', 'a'.repeat(32))).token).toBe(
+    'pool-one-secret',
+  );
+  expect(JSON.stringify(updated.body)).not.toContain('pool-one-secret');
+  await access('delete', run).expect(200);
+});
+
+test('pool dashboard rejects stale revisions, unknown retained users, invalid toggles and empty enabled pools', async () => {
+  await saveGithubPool('toolathlon', poolAccounts);
+  const config = (await githubPoolConfig('toolathlon'))!;
+  const update = (body: unknown) =>
+    request(app).put('/api/github-pools/toolathlon').set('x-admin', 'yes').send(body);
+  await update({ tokens: [], retainIds: ['711'], revision: 'old', enabled: true }).expect(409);
+  await update({ tokens: [], retainIds: ['999'], revision: config.revision }).expect(409);
+  await update({ tokens: [], enabled: 'false' }).expect(400);
+  await update({ tokens: [], enabled: true }).expect(422);
+  await request(app).get('/api/github-pools/toolathlon').set('x-key', 'key-a').expect(403);
+  expect((await githubPoolConfig('toolathlon'))?.revision).toBe(config.revision);
+});
+
+test('pool configuration refuses an edit validated against a replaced configuration', async () => {
+  await saveGithubPool('toolathlon', poolAccounts);
+  const old = (await githubPoolConfig('toolathlon'))!;
+  await saveGithubPool('toolathlon', [poolAccounts[1]]);
+  await expect(
+    saveGithubPool('toolathlon', old.accounts, true, { revision: old.revision }),
+  ).rejects.toThrow('refresh before saving');
+  expect((await githubPoolConfig('toolathlon'))?.accounts.map((a) => a.id)).toEqual(['722']);
+});
+
+test('pool notes edit without upstream calls and token replacement preserves active run identity', async () => {
+  await create();
+  await saveGithubPool('toolathlon', [poolAccounts[0]]);
+  const run = (await start().send({ githubTaskLeases: true }).expect(200)).body.data;
+  await poolClaim(run, 'finalpool/task', 'a'.repeat(32)).expect(200);
+  const upstream = jest.spyOn(axios, 'request').mockResolvedValue({
+    status: 200,
+    headers: {},
+    data: Buffer.from('{"id":711,"login":"pool-one"}'),
+  });
+  const update = (body: unknown) =>
+    request(app).put('/api/github-pools/toolathlon').set('x-admin', 'yes').send(body);
+  try {
+    const noted = await update({
+      tokens: [],
+      retainIds: ['711'],
+      notes: { '711': 'Provided by team, November' },
+    }).expect(200);
+    expect(noted.body.data.accounts[0].note).toBe('Provided by team, November');
+    expect(upstream).not.toHaveBeenCalled();
+    const replaced = await update({
+      tokens: [],
+      retainIds: ['711'],
+      replacements: [{ id: '711', token: 'replacement-secret' }],
+    }).expect(200);
+    expect(replaced.body.data.accounts[0].suffix).toBe('cret');
+    expect(replaced.body.data.accounts[0].note).toBe('Provided by team, November');
+    expect((await githubPoolConfig('toolathlon'))?.accounts[0].token).toBe('replacement-secret');
+    expect((await githubTaskAccount(run.id, 'finalpool/task', 'a'.repeat(32))).token).toBe(
+      'pool-one-secret',
+    );
+    expect(JSON.stringify(replaced.body)).not.toContain('replacement-secret');
+    upstream.mockResolvedValue({
+      status: 200,
+      headers: {},
+      data: Buffer.from('{"id":722,"login":"different-user"}'),
+    });
+    await update({
+      tokens: [],
+      retainIds: ['711'],
+      replacements: [{ id: '711', token: 'wrong-user-token' }],
+    }).expect(422);
+    expect((await githubPoolConfig('toolathlon'))?.accounts[0].token).toBe('replacement-secret');
+    await update({ tokens: [], retainIds: ['711'], notes: { '711': '' } }).expect(200);
+    expect((await githubPoolConfig('toolathlon'))?.accounts[0].note).toBe('');
+    await update({ tokens: [], retainIds: ['711'], notes: { '711': 'x'.repeat(501) } }).expect(400);
+    await update({ tokens: [], retainIds: ['711'], notes: { '722': 'other' } }).expect(400);
+    await update({
+      tokens: [],
+      retainIds: ['711'],
+      replacements: [{ id: '722', token: 'other' }],
+    }).expect(400);
+  } finally {
+    upstream.mockRestore();
+    await access('delete', run).expect(200);
+  }
+});
+
+test('only a dashboard administrator can read saved pool tokens, with no-store headers', async () => {
+  await saveGithubPool('toolathlon', poolAccounts);
+  await request(app).get('/api/github-pools/toolathlon/tokens').expect(403);
+  await request(app).get('/api/github-pools/toolathlon/tokens').set('x-key', 'key-a').expect(403);
+  const response = await request(app)
+    .get('/api/github-pools/toolathlon/tokens')
+    .set('x-admin', 'yes')
+    .expect(200);
+  expect(response.headers['cache-control']).toBe('no-store');
+  expect(response.body.data.tokens).toEqual({ '711': 'pool-one-secret', '722': 'pool-two-secret' });
+  expect(response.body.data.revision).toBe((await githubPoolConfig('toolathlon'))?.revision);
+  const summary = await request(app)
+    .get('/api/github-pools/toolathlon')
+    .set('x-admin', 'yes')
+    .expect(200);
+  expect(JSON.stringify(summary.body)).not.toContain('pool-one-secret');
+});
+
+test('new token notes stay paired with their verified GitHub users on the first save', async () => {
+  const upstream = jest
+    .spyOn(axios, 'request')
+    .mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      data: Buffer.from('{"id":711,"login":"pool-one"}'),
+    })
+    .mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      data: Buffer.from('{"id":722,"login":"pool-two"}'),
+    });
+  const update = (body: unknown) =>
+    request(app).put('/api/github-pools/toolathlon').set('x-admin', 'yes').send(body);
+  try {
+    const response = await update({
+      tokens: ['first-secret', 'second-secret'],
+      tokenNotes: ['  Provided by team  ', 'Created November'],
+    }).expect(200);
+    expect(
+      response.body.data.accounts.map((a: { id: string; note: string }) => ({
+        id: a.id,
+        note: a.note,
+      })),
+    ).toEqual([
+      { id: '711', note: 'Provided by team' },
+      { id: '722', note: 'Created November' },
+    ]);
+    await update({ tokens: ['secret'], tokenNotes: [] }).expect(400);
+    await update({ tokens: ['secret'], tokenNotes: ['x'.repeat(501)] }).expect(400);
+    await update({ tokens: ['secret'], tokenNotes: [null] }).expect(400);
+    expect(upstream).toHaveBeenCalledTimes(2);
+  } finally {
+    upstream.mockRestore();
   }
 });
 

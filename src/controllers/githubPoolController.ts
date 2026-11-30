@@ -7,7 +7,9 @@ import { getUserGroupPolicy, userGroupAllows } from '../services/userGroupServic
 import {
   acquireGithubTask,
   releaseGithubTask,
-  githubPoolSnapshot,
+  githubPoolConfig,
+  githubPoolSummary,
+  GithubPoolConflict,
   saveGithubPool,
 } from '../services/githubPoolService.js';
 import { githubThrottleStore } from '../services/githubThrottleStore.js';
@@ -22,10 +24,21 @@ type Caller = Request & {
   bearerKey?: { id: string; userGroupId?: string };
 };
 function failure(res: Response, error: unknown) {
-  res.status(error instanceof WorkspaceError ? error.status : 503).json({
-    success: false,
-    error: error instanceof WorkspaceError ? error.message : 'GitHub pool operation unavailable',
-  });
+  res
+    .status(
+      error instanceof WorkspaceError
+        ? error.status
+        : error instanceof GithubPoolConflict
+          ? 409
+          : 503,
+    )
+    .json({
+      success: false,
+      error:
+        error instanceof WorkspaceError || error instanceof GithubPoolConflict
+          ? error.message
+          : 'GitHub pool operation unavailable',
+    });
 }
 export async function githubPoolManagement(req: Caller, res: Response) {
   res.setHeader('Cache-Control', 'no-store');
@@ -37,30 +50,98 @@ export async function githubPoolManagement(req: Caller, res: Response) {
     const catalog = String(req.params.catalog);
     if (!/^[a-z][a-z0-9_-]{0,47}$/.test(catalog)) throw new WorkspaceError('Invalid catalog');
     if (req.method === 'GET') {
-      const pool = await githubPoolSnapshot(catalog);
+      if (req.path.endsWith('/tokens')) {
+        const pool = await githubPoolConfig(catalog);
+        res.json({
+          success: true,
+          data: {
+            revision: pool?.revision,
+            tokens: Object.fromEntries(
+              (pool?.accounts || []).map((account) => [account.id, account.token]),
+            ),
+          },
+        });
+        return;
+      }
       res.json({
         success: true,
-        data: {
-          enabled: !!pool?.accounts.length,
-          revision: pool?.revision,
-          accounts: pool?.accounts.map(({ id, login }) => ({ id, login })) || [],
-        },
+        data: await githubPoolSummary(catalog),
       });
       return;
     }
+    const previous = await githubPoolConfig(catalog);
     const tokens: unknown = req.body?.tokens;
+    const notes: unknown = req.body?.notes ?? {};
+    const retainIds: unknown = req.body?.retainIds ?? [];
     if (
       !Array.isArray(tokens) ||
-      tokens.length > 50 ||
+      !Array.isArray(retainIds) ||
+      tokens.length + retainIds.length > 50 ||
+      retainIds.some((id) => typeof id !== 'string' || !/^[0-9]+$/.test(id)) ||
+      new Set(retainIds).size !== retainIds.length ||
+      (req.body?.enabled !== undefined && typeof req.body.enabled !== 'boolean') ||
       tokens.some((t) => typeof t !== 'string' || !t || /\s/.test(t))
     )
       throw new WorkspaceError('Expected at most 50 GitHub tokens');
+    const tokenNotes: unknown = req.body?.tokenNotes ?? tokens.map(() => '');
+    if (
+      !Array.isArray(tokenNotes) ||
+      tokenNotes.length !== tokens.length ||
+      tokenNotes.some((note) => typeof note !== 'string' || note.length > 500)
+    )
+      throw new WorkspaceError('Each new GitHub token note must contain at most 500 characters');
+    if (
+      !notes ||
+      typeof notes !== 'object' ||
+      Array.isArray(notes) ||
+      Object.entries(notes).some(
+        ([id, note]) =>
+          !(retainIds as string[]).includes(id) || typeof note !== 'string' || note.length > 500,
+      )
+    )
+      throw new WorkspaceError(
+        'Notes must reference retained accounts and contain at most 500 characters',
+      );
+    const replacements: unknown = req.body?.replacements ?? [];
+    if (
+      !Array.isArray(replacements) ||
+      replacements.length > 50 ||
+      replacements.some(
+        (entry) =>
+          !entry ||
+          typeof entry !== 'object' ||
+          !(retainIds as string[]).includes(entry.id) ||
+          typeof entry.token !== 'string' ||
+          !entry.token ||
+          /\s/.test(entry.token),
+      ) ||
+      new Set(replacements.map((entry) => entry.id)).size !== replacements.length
+    )
+      throw new WorkspaceError('Invalid GitHub token replacements');
+    if (req.body.revision !== undefined && req.body.revision !== (previous?.revision ?? null))
+      throw new WorkspaceError('GitHub pool changed; refresh before saving', 409);
     const server = `${catalog}::github`;
     const definition = await getServerDao().findById(server);
     if (!definition?.workspaceSchema?.enabled)
       throw new WorkspaceError('GitHub workspace binding unavailable', 409);
-    const accounts: GithubPoolAccount[] = [];
-    for (const token of tokens as string[]) {
+    const accounts: GithubPoolAccount[] = (retainIds as string[]).map((id) => {
+      const account = previous?.accounts.find((entry) => entry.id === id);
+      if (!account) throw new WorkspaceError('Retained GitHub account no longer exists', 409);
+      const note = (notes as Record<string, string>)[id];
+      return note === undefined ? { ...account } : { ...account, note: note.trim() };
+    });
+    const changes = [
+      ...(tokens as string[]).map((token, index) => ({
+        token,
+        id: undefined as string | undefined,
+        note: (tokenNotes as string[])[index].trim(),
+      })),
+      ...(replacements as { id: string; token: string }[]).map((entry) => ({
+        ...entry,
+        note: undefined,
+      })),
+    ];
+    for (const { token, id, note } of changes) {
       const result = await withToolAudit(
         { server, tool: 'GitHub pool identity', username: req.user.username },
         () =>
@@ -87,18 +168,32 @@ export async function githubPoolManagement(req: Caller, res: Response) {
       );
       if (!Number.isSafeInteger(value.id) || value.id <= 0 || typeof value.login !== 'string')
         throw new WorkspaceError('Invalid GitHub identity', 422);
-      if (accounts.some((a) => a.id === String(value.id)))
+      if (id && id !== String(value.id))
+        throw new WorkspaceError('Replacement token must belong to the same GitHub account', 422);
+      if (!id && accounts.some((a) => a.id === String(value.id)))
         throw new WorkspaceError('Multiple tokens belong to the same GitHub account', 422);
-      accounts.push({ id: String(value.id), login: value.login, token });
+      if (id) {
+        const index = accounts.findIndex((account) => account.id === id);
+        accounts[index] = { ...accounts[index], login: value.login, token };
+      } else
+        accounts.push({
+          id: String(value.id),
+          login: value.login,
+          token,
+          ...(note ? { note } : {}),
+        });
       await githubThrottleStore.saveIdentity(
         createHash('sha256').update(token).digest('hex'),
         String(value.id),
       );
     }
-    await saveGithubPool(catalog, accounts);
+    const enabled = req.body.enabled ?? accounts.length > 0;
+    if (enabled && !accounts.length)
+      throw new WorkspaceError('Add at least one GitHub account before enabling the pool', 422);
+    await saveGithubPool(catalog, accounts, enabled, { revision: previous?.revision });
     res.json({
       success: true,
-      data: { accounts: accounts.map(({ id, login }) => ({ id, login })) },
+      data: await githubPoolSummary(catalog),
     });
   } catch (error) {
     failure(res, error);

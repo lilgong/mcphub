@@ -7,6 +7,7 @@ import type {
   GithubPoolAccount,
   GithubPoolSnapshot,
   GithubTaskLease,
+  GithubPoolSummary,
 } from '../types/githubPool.js';
 
 const CONFIG = '@github-pool';
@@ -30,11 +31,59 @@ async function write(kind: string, id: string, payload: unknown) {
     updatedAt: new Date().toISOString(),
   });
 }
-export const githubPoolSnapshot = (catalog: string) => read<GithubPoolSnapshot>(CONFIG, catalog);
-export async function saveGithubPool(catalog: string, accounts: GithubPoolAccount[]) {
-  if (new Set(accounts.map((a) => a.id)).size !== accounts.length)
-    throw new Error('Duplicate GitHub identity');
-  await write(CONFIG, catalog, { revision: randomUUID(), accounts });
+export const githubPoolConfig = (catalog: string) => read<GithubPoolSnapshot>(CONFIG, catalog);
+export async function githubPoolSnapshot(catalog: string) {
+  const pool = await githubPoolConfig(catalog);
+  return pool?.enabled === false ? undefined : pool;
+}
+export class GithubPoolConflict extends Error {}
+export function saveGithubPool(
+  catalog: string,
+  accounts: GithubPoolAccount[],
+  enabled = accounts.length > 0,
+  expected?: { revision?: string },
+) {
+  return serial(async () => {
+    if (expected && (await githubPoolConfig(catalog))?.revision !== expected.revision)
+      throw new GithubPoolConflict('GitHub pool changed; refresh before saving');
+    if (new Set(accounts.map((a) => a.id)).size !== accounts.length)
+      throw new Error('Duplicate GitHub identity');
+    await write(CONFIG, catalog, { revision: randomUUID(), enabled, accounts });
+  });
+}
+export async function githubPoolSummary(catalog: string): Promise<GithubPoolSummary> {
+  const pool = await githubPoolConfig(catalog);
+  const occupied = new Set<string>();
+  const active = new Map<string, { id: string; login: string; tasks: number }>();
+  for (const id of await getCredentialBindingDao().listUsernames(LEASES)) {
+    const lease = await read<GithubTaskLease>(LEASES, id);
+    if (!lease) continue;
+    occupied.add(lease.account.id);
+    const run = await read<{ catalog: string }>('@workspace-run', lease.run);
+    if (run?.catalog !== catalog) continue;
+    const account = active.get(lease.account.id) || {
+      id: lease.account.id,
+      login: lease.account.login,
+      tasks: 0,
+    };
+    account.tasks++;
+    active.set(account.id, account);
+  }
+  return {
+    enabled: pool?.enabled !== false && !!pool?.accounts.length,
+    revision: pool?.revision,
+    accounts: await Promise.all(
+      (pool?.accounts || []).map(async (account) => ({
+        id: account.id,
+        login: account.login,
+        suffix: account.token.slice(-4),
+        ...(account.note ? { note: account.note } : {}),
+        occupied: occupied.has(account.id),
+        cooldownUntil: (await githubThrottleStore.load(account.id))?.cooldownUntil || 0,
+      })),
+    ),
+    activeAccounts: [...active.values()],
+  };
 }
 const key = (run: string, task: string) => `${run}/${task}`;
 export function acquireGithubTask(
