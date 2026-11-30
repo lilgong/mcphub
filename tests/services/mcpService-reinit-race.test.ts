@@ -107,6 +107,7 @@ import {
   initializeClientsFromSettings,
   setServerInfosForTest,
 } from '../../src/services/mcpService.js';
+import * as serverEnvironment from '../../src/services/serverConfigEnvironment.js';
 
 const flush = async () => {
   for (let i = 0; i < 20; i += 1) {
@@ -192,9 +193,7 @@ describe('initializeClientsFromSettings scoped reload', () => {
     expect(getServerByName('alpha')?.status).toBe('connecting');
 
     // A scoped reload of 'beta' only - e.g. enabling it from the dashboard.
-    // 'alpha' is "preserved" by the reuse guard, but preservation shallow-copies
-    // it into a new object, so the in-flight connect's closure now holds a
-    // reference that is no longer in serverInfos.
+    // The unrelated alpha connection must remain owned by its live runtime.
     await initializeClientsFromSettings(false, 'beta');
 
     // alpha's original connect completes successfully.
@@ -204,5 +203,45 @@ describe('initializeClientsFromSettings scoped reload', () => {
     const alpha = getServerByName('alpha');
     expect(alpha?.status).toBe('connected');
     expect(alpha?.tools).toHaveLength(1);
+  });
+
+  it('preserves completion while a scoped reload is still building its entries', async () => {
+    const releases: Array<() => void> = [];
+    mockClientConnect.mockImplementation(
+      () => new Promise<void>((resolve) => releases.push(resolve)),
+    );
+    await initializeClientsFromSettings(true);
+    const original = serverEnvironment.expandServerConfig;
+    let resume!: () => void;
+    let paused!: () => void;
+    const pauseReached = new Promise<void>((resolve) => {
+      paused = resolve;
+    });
+    const pause = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const spy = jest
+      .spyOn(serverEnvironment, 'expandServerConfig')
+      .mockImplementation(async (conf) => {
+        if (conf.name === 'beta') {
+          paused();
+          await pause;
+        }
+        return original(conf);
+      });
+    try {
+      const reload = initializeClientsFromSettings(false, 'beta');
+      await pauseReached;
+      releases[0]();
+      await flush();
+      expect(getServerByName('alpha')?.status).toBe('connected');
+      resume();
+      await reload;
+      expect(getServerByName('alpha')?.status).toBe('connected');
+      expect(getServerByName('alpha')?.tools).toHaveLength(1);
+    } finally {
+      resume();
+      spy.mockRestore();
+    }
   });
 });
