@@ -85,6 +85,19 @@ describe('initMiddlewares', () => {
     mockGetCachedSystemConfig.mockReturnValue(null);
   });
 
+  it.each([
+    '/test/mcp/atlas/context7',
+    '/test/user/mcp/tools',
+    '/test/messages',
+    '/test/user/messages',
+    '/test/gateway/v1/tasks/task-id/call-tool',
+  ])('does not apply the management JSON budget to tool route %s', async (path) => {
+    const app = { use: jest.fn() } as any;
+    initMiddlewares(app);
+    await app.use.mock.calls[1][0]({ path }, {}, jest.fn());
+    expect(mockExpressJson).toHaveBeenCalledWith({ limit: Infinity });
+  });
+
   it('uses the configured JSON body limit for API requests', async () => {
     currentSettings.systemConfig.routing.jsonBodyLimit = '2mb';
 

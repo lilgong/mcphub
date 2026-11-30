@@ -159,7 +159,7 @@ failure summary is retained rather than silently losing the only visible evidenc
 
 Task targets may set `config.options.timeout` (milliseconds) to a positive request budget, or `0` to leave the request deadline to the benchmark client. Omitting it preserves the default 150 seconds. Callback lease expiration, revocation and client disconnection always cancel forwarding. Renewed leases extend liveness for an in-flight call but never extend an explicit request budget. This supports benchmarks whose native MCP client budgets exceed 150 seconds without changing Atlas defaults.
 
-Task target `config.options.maxBufferSize` controls the buffered callback response in bytes (default 4 MiB). A value of `0` removes this extra response cap for trusted task workers; memory usage then scales with their responses. The normal configurable JSON request-body limit still applies. JSON import accepts task-only definitions without a dummy local command.
+Task target `config.options.maxBufferSize` controls the buffered callback response in bytes (default 4 MiB). A value of `0` removes this extra response cap for trusted task workers; memory usage then scales with their responses. Tool calls, task callbacks and Relay fetch requests do not add a request-body size cap on top of the native MCP or upstream service. Configuration and credential-management APIs retain their separate body limits. Large JSON tool calls are still buffered in memory. JSON import accepts task-only definitions without a dummy local command.
 
 ## Namespace execution workers
 

@@ -1038,7 +1038,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if length <= 0 or length > 65536:
+            if length <= 0:
                 raise ValueError("invalid request size")
             payload = json.loads(self.rfile.read(length))
             seconds = payload.get("timeout_seconds", 600)
@@ -1069,8 +1069,6 @@ class Handler(BaseHTTPRequestHandler):
                 request_body = base64.b64decode(encoded_body, validate=True)
             except ValueError as exc:
                 raise ValueError("body_base64 is invalid") from exc
-            if len(request_body) > 65536:
-                raise ValueError("upstream request body exceeds relay size limit")
             target_group = "https"
             target_group = _validate_url(url, budget)
             query = urllib.parse.urlencode(params, doseq=True)

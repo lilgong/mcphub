@@ -7,7 +7,12 @@ import { WorkerStdioTransport } from '../clients/workerStdioTransport.js';
 import { runtimeWorkerFor, workerEnvironment } from './runtimeWorkerService.js';
 import { splitServerKey, validateServerKey } from '../utils/catalog.js';
 import { resolveMcpbPackageVersion, resolveMcpbVersions } from '../utils/mcpbVersion.js';
-import { getUserGroupPolicy, userGroupAllows, withCallGroupMutation, removeCallGroupServerReferences } from './userGroupService.js';
+import {
+  getUserGroupPolicy,
+  userGroupAllows,
+  withCallGroupMutation,
+  removeCallGroupServerReferences,
+} from './userGroupService.js';
 import { TargetRuntimeService } from './targetRuntimeService.js';
 import { taskConnections } from './taskConnectionService.js';
 import {
@@ -2215,13 +2220,15 @@ export const initializeClientsFromSettings = async (
         (isDifferentServer ||
           (!serverName && (existingServer.status === 'connected' || hasInflightOAuthAuthorization)))
       ) {
-        nextServerInfos.push({
-          ...existingServer,
+        Object.assign(existingServer, {
           owner: expandedConf.owner,
           visibility: expandedConf.visibility,
           sharedWithUsers: expandedConf.sharedWithUsers,
           enabled: expandedConf.enabled === undefined ? true : expandedConf.enabled,
         });
+        // Keep the runtime object shared while this pass awaits other servers.
+        // A snapshot here can overwrite a connect that finishes before publication.
+        nextServerInfos.push(existingServer);
         logger.log(
           hasInflightOAuthAuthorization
             ? `Server '${name}' has an in-flight OAuth authorization; preserving existing state.`
@@ -2425,19 +2432,8 @@ export const initializeClientsFromSettings = async (
       }
       nextServerInfos.push(serverInfo);
 
-      // The connect below settles long after this loop returns. If another
-      // initialization pass has run by then, `serverInfo` may no longer be the
-      // object `serverInfos` holds for this server - even when the reuse guard
-      // "preserved" it, because preservation spreads the entry into a fresh
-      // object. Writing the result into a replaced object leaves the server
-      // stuck on 'connecting' for good while the log reports a successful
-      // connect and a full tool list.
-      //
-      // While this pass is still the newest one, `serverInfo` is the entry that
-      // will be published, so it is the right target even before the swap. Once
-      // a later pass has run, resolve the live entry by name and only apply the
-      // result if it still owns this client - which is exactly the case where
-      // the later pass preserved this server rather than reconnecting it.
+      // Apply asynchronous results only to the runtime that still owns this
+      // client. A later initialization may have replaced or removed it.
       const liveServerInfo = (): ServerInfo | undefined => {
         if (generation === initGeneration) return serverInfo;
         const current = serverInfos.find((si) => si.name === name);
@@ -2458,8 +2454,8 @@ export const initializeClientsFromSettings = async (
         if (!current) return false;
         // Client identity, not the generation, decides whether anyone is still
         // waiting on this connect - the same rule liveServerInfo() applies to
-        // the result. A later pass that *preserved* this server spreads our
-        // client into its entry and relies on this very connect to complete it
+        // the result. A later pass that preserved this runtime relies on
+        // this very connect to complete it
         // (a scoped reload preserves every other server whatever its status,
         // see #921), so cancelling on generation alone would strand it on
         // 'connecting' for good - the failure #1150 was about. A later pass

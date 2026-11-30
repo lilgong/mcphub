@@ -97,6 +97,8 @@ docker run -p 3000:3000 -v ./data:/app/data samanhappy/mcphub
 
 ### Docker 部署
 
+本 fork 的 v2 部署包含 **3 个应用容器 + 1 个数据库容器**。请使用[部署与验收指南](deploy/v2/README.zh-CN.md)中的配置、构建、Relay 启动和数据持久化步骤；它同时说明配套 MCP 包及测评适配器的导入要求。
+
 可复制的命令见[使用 Docker 启动](#使用-docker-启动)。请保持挂载 `./data`，这样配置、用户和凭据绑定在容器重建后不会丢失。
 
 `samanhappy/mcphub` 提供两种镜像变体：

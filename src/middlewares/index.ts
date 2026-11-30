@@ -10,6 +10,7 @@ import { getCachedSystemConfig } from '../utils/systemConfigCache.js';
 import { resolveJsonBodyLimit } from '../utils/bearerAuth.js';
 import { apiAuthGateRateLimiter } from '../utils/rateLimit.js';
 import { logger } from '../utils/logger.js';
+import { isToolRequestPath, TOOL_REQUEST_BODY_LIMIT } from '../utils/toolRequestBody.js';
 
 export const errorHandler = (
   err: Error,
@@ -44,26 +45,32 @@ export const initMiddlewares = (app: express.Application): void => {
       const systemConfig = getCachedSystemConfig() ?? (await getSystemConfigDao().get());
       const betterAuthConfig = await getBetterAuthRuntimeConfig(systemConfig);
       const betterAuthPath = `${basePath}${betterAuthConfig.basePath}`;
+      const toolRequest = isToolRequestPath(req.path, basePath);
 
       if (
-        !req.path.startsWith(`${basePath}/http/`) &&
-        !/\/api\/workspace-runs\/[^/]+\/http\//.test(req.path) &&
-        !req.path.startsWith(betterAuthPath) &&
-        req.path !== `${basePath}/sse` &&
-        !req.path.startsWith(`${basePath}/sse/`) &&
-        req.path !== `${basePath}/messages` &&
-        !req.path.match(
-          new RegExp(`^${basePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[^/]+/messages$`),
-        ) &&
-        !req.path.match(
-          new RegExp(`^${basePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[^/]+/sse(/.*)?$`),
-        )
+        toolRequest ||
+        (!req.path.startsWith(`${basePath}/http/`) &&
+          !/\/api\/workspace-runs\/[^/]+\/http\//.test(req.path) &&
+          !req.path.startsWith(betterAuthPath) &&
+          req.path !== `${basePath}/sse` &&
+          !req.path.startsWith(`${basePath}/sse/`) &&
+          req.path !== `${basePath}/messages` &&
+          !req.path.match(
+            new RegExp(`^${basePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[^/]+/messages$`),
+          ) &&
+          !req.path.match(
+            new RegExp(`^${basePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[^/]+/sse(/.*)?$`),
+          ))
       ) {
         const credentialUpload =
           /\/api\/(workspace-credentials\/|workspace-runs\/[^/]+\/files$|servers\/[^/]+\/accounts\/)/.test(
             req.path,
           );
-        const jsonBodyLimit = credentialUpload ? '9mb' : resolveJsonBodyLimit(systemConfig);
+        const jsonBodyLimit = toolRequest
+          ? TOOL_REQUEST_BODY_LIMIT
+          : credentialUpload
+            ? '9mb'
+            : resolveJsonBodyLimit(systemConfig);
         express.json({ limit: jsonBodyLimit })(req, res, next);
         return;
       }

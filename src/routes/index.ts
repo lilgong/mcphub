@@ -1,4 +1,5 @@
 import { githubPreparationSlot } from '../controllers/githubPreparationController.js';
+import { TOOL_REQUEST_BODY_LIMIT } from '../utils/toolRequestBody.js';
 import { serverWorkspaceAccounts } from '../controllers/workspaceController.js';
 import { githubPoolManagement, githubTaskLease } from '../controllers/githubPoolController.js';
 import { workspaceHttp } from '../controllers/workspaceHttpController.js';
@@ -263,7 +264,7 @@ export const initRoutes = async (app: express.Application): Promise<void> => {
   app.all(new RegExp(`^${httpPrefix}/http/([^/]+)(/.*)?$`), forwardHttp);
   app.post(
     '/gateway/v1/tasks/:id/:operation',
-    express.json({ limit: '1mb' }),
+    express.json({ limit: TOOL_REQUEST_BODY_LIMIT }),
     dispatchTaskConnection,
   );
   app.post('/internal/v1/key-pool/:name', express.json({ limit: '32kb' }), forwardKeyPool);
