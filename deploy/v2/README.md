@@ -1,5 +1,10 @@
 # MCPHub v2 deployment
 
+For a complete reproducible installation, configuration and acceptance checklist,
+see [中文部署与验收指南](README.zh-CN.md). The dedicated
+[environment template](.env.example) and [Relay limits reference](relay-limits.example.json)
+contain no live account credentials.
+
 Run all commands from the repository root. The only active dotenv configuration
 is `.env` in that root. It contains Hub, database, execution-worker and Relay
 settings; keep it private and back it up with the encrypted credential store.
@@ -8,8 +13,10 @@ No service reads configuration or files from another MCPHub checkout.
 ## Start and update
 
 ```bash
-# Fresh installation only: copy .env.example, configure DB_URL and database fields.
-cp .env.example .env
+# Fresh installation only: configure the production template before startup.
+cp deploy/v2/.env.example .env
+# Requires host Node.js and dependencies installed with pnpm install --frozen-lockfile.
+# The Chinese guide also provides a Docker-only bootstrap without host Node.js.
 node deploy/v2/prepare-workers.mjs
 # Build from the repository Dockerfile and public base images.
 docker compose build hub
