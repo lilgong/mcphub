@@ -584,6 +584,27 @@ def test_http_queue_timeout_is_classified_and_logged(http_relay, monkeypatch):
     assert not controller.pending and controller.active == 0
 
 
+def test_fetch_forwards_large_post_body_without_adapter_size_cap(http_relay, monkeypatch):
+    import base64
+    import json
+    import urllib.request
+    calls=[]
+    class Controller:
+        def fetch(self, url, redirects, **kwargs):
+            calls.append(kwargs['body'])
+            return 200, {}, b'ok', url, 1, 0
+    monkeypatch.setattr(relay,'controller_for_url',lambda *args:Controller())
+    body=b'x'*(128*1024)
+    payload=json.dumps({'url':'https://example.com/upload','method':'POST',
+                        'body_base64':base64.b64encode(body).decode()}).encode()
+    req=urllib.request.Request('http://%s:%s/v1/fetch' % http_relay,data=payload,
+        headers={'Authorization':'Bearer test-relay-token','Content-Type':'application/json'})
+    with urllib.request.urlopen(req,timeout=5) as response:
+        assert response.status==200
+        assert json.loads(response.read())['status_code']==200
+    assert calls==[body]
+
+
 def test_http_disconnect_cancels_queued_request_and_next_request_recovers(http_relay, monkeypatch):
     import json
     import socket

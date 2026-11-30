@@ -1,4 +1,5 @@
 import { splitServerKey } from '../utils/catalog.js';
+import { MCP_ADAPTER_BODY_LIMIT } from '../utils/toolRequestBody.js';
 import { getUserGroupPolicy, userGroupAllows } from './userGroupService.js';
 import { Request, Response } from 'express';
 import { createHash, randomUUID } from 'node:crypto';
@@ -89,12 +90,14 @@ const getModernMcpNodeHandler = (): ReturnType<typeof toNodeHandler> => {
     },
     {
       legacy: 'reject',
+      maxRequestBodySize: MCP_ADAPTER_BODY_LIMIT,
       onerror: (error) => {
         logger.error('[MCP 2026] Modern handler error:', error);
       },
     },
   );
   modernMcpNodeHandler = toNodeHandler(modernMcpHandler, {
+    maxRequestBodySize: MCP_ADAPTER_BODY_LIMIT,
     onerror: (error) => {
       logger.error('[MCP 2026] Node adapter error:', error);
     },
@@ -860,7 +863,7 @@ export const handleSseMessage = async (req: Request, res: Response): Promise<voi
     requestContextService.setHostedAuthContext(currentHostedAuth);
     requestContextService.setKeyKindContext(bearerAuthResult.kind);
 
-    await (transport as SSEServerTransport).handlePostMessage(req, res);
+    await (transport as SSEServerTransport).handlePostMessage(req, res, req.body);
   });
 };
 
@@ -879,6 +882,7 @@ async function createSessionWithId(
   const server = await getMcpServer(sessionId, group);
 
   const transport = new NodeStreamableHTTPServerTransport({
+    maxRequestBodySize: MCP_ADAPTER_BODY_LIMIT,
     sessionIdGenerator: () => sessionId, // Use the specified sessionId
     onsessioninitialized: (initializedSessionId) => {
       logger.log(
@@ -931,6 +935,7 @@ async function createNewSession(
   );
 
   const transport = new NodeStreamableHTTPServerTransport({
+    maxRequestBodySize: MCP_ADAPTER_BODY_LIMIT,
     sessionIdGenerator: () => newSessionId,
     onsessioninitialized: (sessionId) => {
       transports[sessionId] = { transport, group, hostedAuth };
@@ -958,7 +963,9 @@ export const handleMcpPostRequest = async (req: Request, res: Response): Promise
 
   // Classify before restoring legacy session scope. Modern routing and auth must
   // depend on the request URL, not on an unrelated legacy session ID.
-  const webRequest = await toWebRequest(req, req.body);
+  const webRequest = await toWebRequest(req, req.body, {
+    maxRequestBodySize: MCP_ADAPTER_BODY_LIMIT,
+  });
   const legacyRequest = await isLegacyRequest(webRequest, req.body);
   if (legacyRequest) {
     // Legacy clients may continue a group session through the global route.

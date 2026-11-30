@@ -774,7 +774,7 @@ describe('sseService', () => {
       // Must NOT return 401
       expect(res.status).not.toHaveBeenCalledWith(401);
       // Transport's handlePostMessage should have been invoked
-      expect(mockSSETransport.handlePostMessage).toHaveBeenCalledWith(req, res);
+      expect(mockSSETransport.handlePostMessage).toHaveBeenCalledWith(req, res, req.body);
 
       // Cleanup
       delete transports['group-session-id'];
@@ -827,7 +827,9 @@ describe('sseService', () => {
 
       await handleMcpPostRequest(req, res);
 
-      expect(NodeStreamableHTTPServerTransport).toHaveBeenCalled();
+      expect(NodeStreamableHTTPServerTransport).toHaveBeenCalledWith(
+        expect.objectContaining({ maxRequestBodySize: Number.MAX_SAFE_INTEGER }),
+      );
       expect(getMcpServer).toHaveBeenCalled();
     });
 
